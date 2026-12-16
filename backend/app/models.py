@@ -68,6 +68,18 @@ class MemoryRecord(BaseModel):
     memory_type: str = "experience"
 
 
+class MemoryContribution(BaseModel):
+    memory_id: str
+    delta: float
+    reason: str
+
+
+class MemoryImpact(BaseModel):
+    baseline_score: float = Field(ge=0.0, le=1.0)
+    final_score: float = Field(ge=0.0, le=1.0)
+    contributions: list[MemoryContribution] = Field(default_factory=list)
+
+
 class TriageResult(BaseModel):
     alert_id: str
     use_memory: bool
@@ -78,6 +90,9 @@ class TriageResult(BaseModel):
     campaign_link: Optional[str] = None
     recommended_action: str
     auto_close: bool = False
+    memory_conflict: bool = False
+    conflict_reason: Optional[str] = None
+    memory_impact: MemoryImpact
     memories_used: list[MemoryRecord] = Field(default_factory=list)
     forensics: ForensicsFindings
     llm_mode: str = "fallback"
@@ -109,6 +124,7 @@ class DailyMetric(BaseModel):
     false_positives: int
     false_positive_rate: float
     false_negatives: int
+    false_negative_rate: float = 0.0
     auto_closed_count: int
     auto_close_precision: float
     analyst_touches: int
@@ -121,6 +137,7 @@ class DailyMetric(BaseModel):
 
 class SimulationSummary(BaseModel):
     days: int
+    engine: str = "offline-replay: local memory + deterministic reasoner"
     on_metrics: list[DailyMetric]
     off_metrics: list[DailyMetric]
     total_hours_saved: float
@@ -129,5 +146,30 @@ class SimulationSummary(BaseModel):
     day21_fp_rate_on: float
     day1_fp_rate_off: float
     day21_fp_rate_off: float
+    avg_fn_rate_on: float = 0.0
+    avg_fn_rate_off: float = 0.0
     avg_campaign_accuracy_on: float
     avg_campaign_accuracy_off: float
+
+
+class CampaignWave(BaseModel):
+    day: int
+    sender_domain: str
+    sender_asn: str
+    targets_count: int
+    departments: list[str] = Field(default_factory=list)
+    linked: bool = False
+
+
+class CampaignTimeline(BaseModel):
+    campaign_id: str
+    name: str
+    total_alerts: int
+    linked_alerts: int
+    waves: list[CampaignWave] = Field(default_factory=list)
+
+
+class SocBriefResponse(BaseModel):
+    markdown: str
+    generated_at: str
+    engine: str

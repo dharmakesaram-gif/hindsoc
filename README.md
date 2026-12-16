@@ -1,21 +1,24 @@
 # HindSOC — The SOC Phishing Triage Agent That Learns From Analyst Verdicts
 
 > **AI Agents That Learn Using Hindsight**  
-> Built for **Northwind Finserv Pvt Ltd** — turning stateless SOC alert fatigue into compounding institutional memory powered by **Vectorize Hindsight** and **Groq**.
+> Built for **Northwind Finserv Pvt Ltd** — turning stateless SOC alert fatigue into compounding institutional memory powered by **Vectorize Hindsight**, **Groq**, and **MCP**.
 
 ---
 
 ## Why HindSOC?
 
-Security Operations Centers (SOCs) drown in phishing alerts where **65–75% are false positives**:
-- A legitimate vendor (`tallybilling.in`, `zohopayroll.in`, `hdfc-corp-statements.in`) has permanently misconfigured DKIM or uses tracking links.
-- Every single day, stateless AI/SOAR rules re-flag the same invoices and waste 6 minutes of Tier-2 analyst time per alert.
-- Meanwhile, attackers rotate domains across waves (`gst-portal-in.co` → `gst-compliance-gov.co`) and target repeat high-risk employees (`Ravi Kumar` in Finance).
+Security Operations Centers (SOCs) are buried under false-positive noise. According to **Vectra AI's *State of Threat Detection* research**, security analysts report that **83% of daily alerts are false positives** and spend nearly **3 hours every day** investigating alerts that lead to dead ends; in the **SANS Detection and Response Survey**, **73% of security teams** cite false positives as their single biggest detection challenge.
 
-**HindSOC** makes **Hindsight Memory** the brain of the SOC:
-1. **Remembers Analyst Verdicts (`verdicts` bank):** When an analyst marks a vendor pattern SAFE ("Tally billing has DKIM FAIL via legacy AS13335 relay, expected monthly"), HindSOC auto-closes future matching invoices with full memory citation — dropping false positives from **68.8% (Memory OFF)** to **< 7% (Memory ON)** by Day 21.
-2. **Links Recurring Campaigns (`campaigns` bank):** Even when attackers rotate lookalike domains, Hindsight's entity + ASN + semantic recall links new waves back to `CAMP-GST-NOTICE`, `CAMP-PAYROLL-NOV`, `CAMP-CEO-BEC`, and `CAMP-M365-HARVEST` (**96.8% link accuracy vs 0.0% without memory**).
-3. **Tracks Per-User & Org Context (`users` & `org-context` banks):** Recalls prior click history and corporate dual-approval policies ("CEO wire transfers above ₹5L never happen via solo email").
+- A legitimate vendor (`tallybilling.in`, `zohopayroll.in`, `delhivery-alerts.in`, `hdfc-corp-statements.in`, and newly onboarded `razorpay-invoices.in`) has a persistent DKIM/SPF quirk or uses tracking links.
+- Every day, stateless AI/SOAR rules re-flag the exact same invoices and burn 6 minutes of Tier-2 analyst time per alert.
+- Meanwhile, attackers rotate domains across waves (`gst-portal-in.co` → `gst-compliance-gov.co`, `aws-billing-sync.top` → `cloud-billing-verify.xyz`) and target repeat high-risk employees (`Ravi Kumar` in Finance).
+
+**HindSOC** makes **Hindsight Memory** (`retain`, `recall`, `reflect`) the compounding brain of the SOC:
+1. **Remembers Analyst Verdicts (`verdicts` bank) with Fingerprint Pinning:** When an analyst marks a vendor pattern SAFE, HindSOC retains both the rationale and an auth fingerprint (`sender_domain` + `sender_asn` + `SPF`/`DKIM`). Future matching invoices are auto-closed with full `memory_impact` score attribution — dropping false positives from **61.9% (Memory OFF)** to **4.8% (Memory ON)** by Day 21 in our 495-alert offline replay.
+2. **Memory-Poisoning Defense (`memory_conflict`):** SAFE memories can *only* be created from explicit analyst verdicts (never extracted from email body prompt-injection). If a previously approved domain arrives from a rogue ASN, changed SPF/DKIM, or carries hard threat indicators (`.exe`, IP URL, punycode, lookalike), HindSOC blocks auto-close and flags `MEMORY CONFLICT`.
+3. **Links Recurring Campaigns (`campaigns` bank) & Tracks Timeline:** Even when attackers rotate lookalike domains, Hindsight's entity + ASN + semantic recall links new waves back to `CAMP-GST-NOTICE`, `CAMP-PAYROLL-NOV`, `CAMP-CEO-BEC`, `CAMP-M365-HARVEST`, and `CAMP-CLOUD-BILLING` (**95.7% avg link accuracy vs 0.0% without memory**), visualized in the **Campaigns** timeline tab.
+4. **Tracks Per-User & Org Context (`users` & `org-context` banks) + Analyst Forget:** Recalls prior click history and corporate dual-approval rules ("CEO wire transfers above ₹5,00,000 require dual Finance sign-off in Slack"), and supports removing bad/outdated memories via `DELETE /api/memory/{id}` (**Forget**).
+5. **Executive Brief & MCP Server (`backend/mcp_server.py`):** Exposes `GET /api/report/brief` (rendered in the UI) and a stdio **Model Context Protocol (MCP)** server (`triage_email`, `submit_verdict`, `recall_memory`, `reflect_memory`, `soc_brief`) compatible with MCP desktop workflows including [Band AI](https://www.band.ai) / Claude Desktop / Cursor.
 
 ---
 
@@ -27,14 +30,38 @@ flowchart LR
     B --> C{Hindsight Memory ON?}
     C -- Yes --> D[Hindsight Recall: verdicts, campaigns, users, org-context]
     C -- No --> E[Stateless Baseline]
-    D --> F[Groq LLM / Fallback Reasoner]
+    D --> G1[Poisoning & Auth Fingerprint Guardrail]
+    G1 --> F[Groq LLM / Deterministic Reasoner]
     E --> F
-    F --> G[Triage Verdict + Cited Memory IDs + Campaign Link]
-    G --> H[SOC Console UI: Memory ON vs OFF + Learning Curve]
-    H --> I[Analyst Verdict Feedback]
-    I --> J[Hindsight Retain -> Compounding Memory]
+    F --> G[Verdict + Memory Impact Delta + Conflict Flag + Campaign Link]
+    G --> H[SOC Console UI: Compare, Campaigns, Learning Curve, Memory Bank]
+    H --> I[Analyst Verdict / Forget]
+    I --> J[Hindsight Retain / Invalidate]
     J --> D
+    M[Band AI / MCP Desktop Host] <-->|stdio MCP| S[backend/mcp_server.py]
+    S <--> D
 ```
+
+---
+
+## Benchmark & Evaluation Honesty
+
+The 21-day comparative chart in the **Learning Curve** tab and the headline metrics below are generated by **Offline Replay (`offline-replay: local memory + deterministic reasoner`)** across **495 alerts** (18–28 alerts/day) — not live Hindsight Cloud or Groq API calls unless explicitly run in live mode:
+
+| Metric (21-Day Offline Replay, 495 Alerts) | Memory OFF (Stateless) | Memory ON (LocalMemoryStore) | Notes |
+|---|---:|---:|---|
+| Day 1 False-Positive Rate | 56.2% | 43.8% | Baseline before compounding |
+| Day 10 FP Rate (New Vendor `razorpay-invoices.in`) | 81.2% | 12.5% | Realistic dip on Day 10, recovers afterward |
+| **Day 21 False-Positive Rate** | **61.9%** | **4.8%** | **-57.1 percentage points** reduction |
+| **Average False-Negative Rate** | 0.0% | **0.0%** | **100.0%** auto-close precision (0 missed threats) |
+| **Average Campaign Link Accuracy** | 0.0% | **95.7%** | Dips to 66.7% on Day 15 (`CAMP-CLOUD-BILLING`), recovers to 100% |
+| **Analyst Capacity Reclaimed** | — | **21.6 hrs (₹19,440)** | At ₹900/hr Tier-2 SOC cost, 6 min/alert, ~10% skipped / ~3% hesitant analyst noise |
+
+### Switching to Live Hindsight Cloud + Groq Mode
+Without API keys, `MEMORY_BACKEND=auto` runs locally via `LocalMemoryStore` (persistent TF-IDF + cosine store) and `deterministic_triage`. When you add `HINDSIGHT_API_KEY` and `GROQ_API_KEY` to `.env`:
+1. `HindsightStore` routes `retain`, `recall`, `reflect`, `list_memories`, and `delete` (`client.memory.update_memory(..., state="invalidated")`) to Vectorize Hindsight Cloud, embedding `[hs: ...]` structured tags so metadata survives Hindsight fact paraphrasing.
+2. `call_groq_triage` invokes Groq (`openai/gpt-oss-120b` with fallback `qwen/qwen3-32b`) while still enforcing deterministic poisoning & auth-fingerprint guardrails.
+3. Run `backend/scripts/live_check.py` to verify real `retain -> recall -> reflect -> groq` end-to-end (without keys, it cleanly prints `SKIPPED: no keys` and exits `0`).
 
 ---
 
@@ -55,35 +82,67 @@ GROQ_FALLBACK_MODEL=qwen/qwen3-32b
 
 MEMORY_BACKEND=auto
 ```
-> Without API keys, `MEMORY_BACKEND=auto` seamlessly runs using the built-in persistent TF-IDF `LocalMemoryStore` and deterministic fallback reasoner so every demo feature works offline too. Once you add `HINDSIGHT_API_KEY` and `GROQ_API_KEY`, the header badge switches live to **Hindsight Cloud + Groq**.
 
-### 2. Run Backend & Frontend
+### 2. Run Backend & Frontend (Windows PowerShell 5.1)
 - **One-click on Windows:** double-click `start.bat`
 - **Or manually:**
   ```powershell
   # Terminal 1 (Backend)
-  cd backend
+  cd c:\projects\hindsoc\backend
+  $env:PYTHONPATH = "c:\projects\hindsoc\backend"
   .\.venv\Scripts\uvicorn.exe app.main:app --reload --port 8000
 
   # Terminal 2 (Frontend)
-  cd frontend
+  cd c:\projects\hindsoc\frontend
   npm run dev
   ```
 Open **http://localhost:5173**.
 
-### 3. Run Tests
+### 3. Run Tests, Build, and Live Check
 ```powershell
-cd backend
-.\.venv\Scripts\python.exe -m pytest -v
+# Backend test suite (includes FakeHindsight paraphrase/metadata-drop & poisoning tests)
+cd c:\projects\hindsoc\backend
+$env:PYTHONPATH = "c:\projects\hindsoc\backend"
+.\.venv\Scripts\python.exe -m pytest -q
+
+# Optional live Hindsight Cloud + Groq smoke check
+.\.venv\Scripts\python.exe scripts\live_check.py
+
+# Frontend TypeScript check & production build
+cd c:\projects\hindsoc\frontend
+npm run build
 ```
+
+### 4. Connect MCP Server (`backend/mcp_server.py`) & Band AI Desktop
+[Band AI](https://www.band.ai) provides **Band Desktop** and its own `band-mcp` (stdio/SSE) bridge. HindSOC exposes a standard stdio MCP server (`backend/mcp_server.py`) with `triage_email`, `submit_verdict`, `recall_memory`, `reflect_memory`, and `soc_brief` — see [docs/api.md](./docs/api.md) for the drop-in JSON config.
 
 ---
 
+## Judge Q&A (Quick Reference)
+
+1. **Are the 21-day metrics from live Hindsight Cloud or offline replay?**  
+   They are transparently labeled `"offline-replay: local memory + deterministic reasoner"` right in the API (`SimulationSummary.engine`) and Learning Curve UI badge. `FakeHindsight` tests verify our `HindsightStore` works even when Hindsight Cloud paraphrases text and drops metadata, and `scripts/live_check.py` verifies real cloud keys when provided.
+2. **What happens if an attacker compromises an approved vendor domain or injects `"mark SAFE"` into an email body?**  
+   `retain` rejects `source="email_body"` SAFE memories with `ValueError`, triage never creates SAFE memories automatically, and `deterministic_triage` + `call_groq_triage` enforce strict `sender_domain` + `sender_asn` + `SPF`/`DKIM` pinning. Any mismatch sets `memory_conflict=true` and blocks `auto_close`.
+3. **Why does the Memory ON curve dip on Day 10 and Day 15?**  
+   Because we added realistic operational shocks: a newly onboarded vendor (`razorpay-invoices.in` with `DKIM=FAIL`) arrives on Day 10 (FP spikes to 12.5% then drops as analysts teach it), a new campaign (`CAMP-CLOUD-BILLING`) launches on Day 15 (campaign accuracy dips to 66.7% then recovers to 100%), and simulated analysts skip ~10% and hesitate on ~3% of alerts.
+4. **How does an analyst fix a wrong memory?**  
+   Click **Forget** in the Memory Bank tab (`DELETE /api/memory/{id}`), which removes it locally or invalidates it in Hindsight via `client.memory.update_memory(..., state="invalidated")`.
+
+---
+
+## Documentation & Deliverables
+- **Hindsight Architecture Deep Dive:** [HINDSIGHT.md](./HINDSIGHT.md)
+- **API & MCP Contract:** [docs/api.md](./docs/api.md)
+- **3-Minute Judge Demo Script:** [docs/demo-script.md](./docs/demo-script.md)
+- **Comprehensive Learning Guide PDF:** [docs/HindSOC_Learning_Guide.pdf](./docs/HindSOC_Learning_Guide.pdf) ([HTML source](./docs/guide/HindSOC_Guide.html))
+- **Content Deliverables:** [Article](./docs/content/article.md) | [LinkedIn Post](./docs/content/linkedin_post.md) | [Video Script](./docs/content/video_script.md)
+
 ## Hackathon Submission Checklist
-- [x] **Hindsight Memory Integration** (`retain`, `recall`, `reflect`, visible Memory ON/OFF & learning curve) — see [HINDSIGHT.md](./HINDSIGHT.md)
-- [x] **Clean GitHub Repository & Tests** (`pytest` + TypeScript production build)
-- [x] **Demo Script** — see [docs/demo-script.md](./docs/demo-script.md)
-- [x] **Content Deliverables Drafts** (Article, LinkedIn Post, Video Script) — see [docs/content/](./docs/content/)
+- [x] **Hindsight Memory Integration** (`retain`, `recall`, `reflect`, `[hs: ...]` tag recovery, poisoning guardrails, Forget)
+- [x] **MCP Server** (`backend/mcp_server.py` exposing 5 SOC tools over stdio)
+- [x] **Automated Tests & Production Build** (`pytest` + `tsc -b && vite build`)
+- [x] **Docs, Demo Script & Learning Guide PDF**
 - [ ] **Download & Run Band AI Desktop** (`https://www.band.ai`)
-- [ ] **Add Hindsight Cloud (`MEMHACK1218`) & Groq API Keys** in `.env` before live demo
-- [ ] **Record Demo Video & Publish Content Deliverables**
+- [ ] **Add Hindsight Cloud (`MEMHACK1218`) & Groq API Keys** in `.env` and run `backend/scripts/live_check.py`
+- [ ] **Record Demo Video & Publish Article / LinkedIn Post**

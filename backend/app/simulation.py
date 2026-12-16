@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import random
 import tempfile
 from pathlib import Path
+
 from app.agent import retain_verdict, seed_org_context, triage_alert
 from app.memory.base import MemoryStore
 from app.memory.local_store import LocalMemoryStore
@@ -18,12 +20,16 @@ def _run_single_pass(
     use_memory: bool,
     memory_store: MemoryStore,
     use_llm: bool = False,
+    seed: int = 2026,
 ) -> list[DailyMetric]:
     if use_memory:
         memory_store.reset("all")
         seed_org_context(memory_store)
 
+    analyst_rng = random.Random(seed)
+    pending_correction_domains: set[str] = set()
     daily_metrics: list[DailyMetric] = []
+
     for day in range(1, days + 1):
         day_alerts = [a for a in alerts if a.day == day]
         benign_count = 0
@@ -64,7 +70,6 @@ def _run_single_pass(
                 if is_benign:
                     auto_close_correct += 1
                 else:
-                    # Analyst catches missed auto-close in audit
                     analyst_touches += 1
                     if use_memory:
                         retain_verdict(
@@ -75,20 +80,48 @@ def _run_single_pass(
                             memory_store=memory_store,
                         )
             else:
-                # Items not auto-closed go to analyst if flagged or suspicious/malicious
                 needs_review = res.verdict in ("SUSPICIOUS", "MALICIOUS") or (not is_benign)
                 if needs_review:
                     analyst_touches += 1
                     if use_memory:
-                        retain_verdict(
-                            alert=alert,
-                            verdict=alert.ground_truth,
-                            reason=alert.ground_truth_reason,
-                            analyst="Priya Sharma (SOC Lead)",
-                            memory_store=memory_store,
-                        )
+                        # Realistic noisy analyst behavior:
+                        # ~10% of reviewed alerts receive no verdict that day (queue backlog)
+                        roll = analyst_rng.random()
+                        dom_key = alert.sender_domain.lower()
+                        if dom_key in pending_correction_domains:
+                            # Corrected on a later encounter
+                            pending_correction_domains.discard(dom_key)
+                            retain_verdict(
+                                alert=alert,
+                                verdict=alert.ground_truth,
+                                reason=f"Corrected prior analyst escalation: {alert.ground_truth_reason}",
+                                analyst="Priya Sharma (SOC Lead)",
+                                memory_store=memory_store,
+                            )
+                        elif roll < 0.10:
+                            # No verdict retained today
+                            pass
+                        elif roll < 0.13:
+                            # ~3% wrong/hesitant verdict (SUSPICIOUS), corrected on next encounter
+                            pending_correction_domains.add(dom_key)
+                            retain_verdict(
+                                alert=alert,
+                                verdict="SUSPICIOUS",
+                                reason=f"Analyst marked SUSPICIOUS pending secondary verification for {alert.sender_domain}.",
+                                analyst="Rohan Verma (Tier-1 SOC)",
+                                memory_store=memory_store,
+                            )
+                        else:
+                            retain_verdict(
+                                alert=alert,
+                                verdict=alert.ground_truth,
+                                reason=alert.ground_truth_reason,
+                                analyst="Priya Sharma (SOC Lead)",
+                                memory_store=memory_store,
+                            )
 
         fp_rate = round((false_positives / benign_count) * 100.0, 1) if benign_count else 0.0
+        fn_rate = round((false_negatives / malicious_count) * 100.0, 1) if malicious_count else 0.0
         ac_prec = (
             round((auto_close_correct / auto_closed_count) * 100.0, 1)
             if auto_closed_count
@@ -111,6 +144,7 @@ def _run_single_pass(
                 false_positives=false_positives,
                 false_positive_rate=fp_rate,
                 false_negatives=false_negatives,
+                false_negative_rate=fn_rate,
                 auto_closed_count=auto_closed_count,
                 auto_close_precision=ac_prec,
                 analyst_touches=analyst_touches,
@@ -134,10 +168,16 @@ def run_comparative_simulation(
 ) -> SimulationSummary:
     """
     Replay `days` days of SOC alerts with Memory OFF vs Memory ON,
-    computing false-positive drop, campaign link accuracy, and ₹ cost saved.
+    computing false-positive drop, false-negative rate, campaign link accuracy, and ₹ cost saved.
     """
     with tempfile.TemporaryDirectory() as tmpdir:
         scratch_store = memory_store or LocalMemoryStore(Path(tmpdir) / "sim_mem.json")
+        store_mode = getattr(scratch_store, "mode_name", "local")
+        engine_label = (
+            "live: hindsight + groq"
+            if (store_mode == "hindsight" and use_llm)
+            else "offline-replay: local memory + deterministic reasoner"
+        )
         off_metrics = _run_single_pass(
             alerts=alerts,
             days=days,
@@ -164,9 +204,16 @@ def run_comparative_simulation(
     avg_camp_off = round(
         sum(m.campaign_link_accuracy for m in off_metrics) / len(off_metrics), 1
     )
+    avg_fn_on = round(
+        sum(m.false_negative_rate for m in on_metrics) / len(on_metrics), 1
+    )
+    avg_fn_off = round(
+        sum(m.false_negative_rate for m in off_metrics) / len(off_metrics), 1
+    )
 
     summary = SimulationSummary(
         days=days,
+        engine=engine_label,
         on_metrics=on_metrics,
         off_metrics=off_metrics,
         total_hours_saved=hours_saved,
@@ -175,6 +222,8 @@ def run_comparative_simulation(
         day21_fp_rate_on=on_metrics[-1].false_positive_rate,
         day1_fp_rate_off=off_metrics[0].false_positive_rate,
         day21_fp_rate_off=off_metrics[-1].false_positive_rate,
+        avg_fn_rate_on=avg_fn_on,
+        avg_fn_rate_off=avg_fn_off,
         avg_campaign_accuracy_on=avg_camp_on,
         avg_campaign_accuracy_off=avg_camp_off,
     )

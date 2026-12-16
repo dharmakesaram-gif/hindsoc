@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Brain, Search, Sparkles } from 'lucide-react';
+import { Brain, Search, Sparkles, Trash2 } from 'lucide-react';
 import type { MemoryRecord } from '../types';
 
 const SUGGESTED_QUERIES = [
@@ -17,18 +17,22 @@ export function MemoryBankView({
   searchQuery,
   reflection,
   reflecting,
+  deletingId,
   onBankChange,
   onSearchChange,
   onReflect,
+  onForget,
 }: {
   memories: MemoryRecord[];
   activeBank: string;
   searchQuery: string;
   reflection: string;
   reflecting: boolean;
+  deletingId: string | null;
   onBankChange: (bank: string) => void;
   onSearchChange: (q: string) => void;
   onReflect: (query: string) => void;
+  onForget: (memoryId: string) => void;
 }) {
   const [reflectInput, setReflectInput] = useState(SUGGESTED_QUERIES[0]);
 
@@ -63,13 +67,15 @@ export function MemoryBankView({
               rows={3}
               value={reflectInput}
               onChange={(e) => setReflectInput(e.target.value)}
+              aria-label="Hindsight Reflect query"
               className="w-full rounded-lg border border-slate-700 bg-slate-950 p-2.5 text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
               placeholder="Ask anything about past SOC decisions or campaigns..."
             />
             <button
+              type="button"
               onClick={() => onReflect(reflectInput)}
               disabled={reflecting || !reflectInput.trim()}
-              className="w-full rounded-lg bg-cyan-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-cyan-400 disabled:opacity-50"
+              className="w-full rounded-lg bg-cyan-500 px-4 py-2 text-xs font-semibold text-slate-950 transition hover:bg-cyan-400 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-cyan-300"
             >
               {reflecting ? 'Reflecting across Hindsight...' : 'Run Hindsight Reflect'}
             </button>
@@ -79,12 +85,13 @@ export function MemoryBankView({
             <div className="text-[11px] font-medium text-slate-400">Quick Queries:</div>
             {SUGGESTED_QUERIES.map((q) => (
               <button
+                type="button"
                 key={q}
                 onClick={() => {
                   setReflectInput(q);
                   onReflect(q);
                 }}
-                className="block w-full rounded border border-slate-800 bg-slate-950/70 px-2.5 py-1.5 text-left text-[11px] text-slate-300 transition hover:border-cyan-500/40 hover:text-cyan-200"
+                className="block w-full rounded border border-slate-800 bg-slate-950/70 px-2.5 py-1.5 text-left text-[11px] text-slate-300 transition hover:border-cyan-500/40 hover:text-cyan-200 focus-visible:outline-2 focus-visible:outline-cyan-400"
               >
                 {q}
               </button>
@@ -105,9 +112,10 @@ export function MemoryBankView({
           <div className="flex flex-wrap items-center gap-1.5">
             {BANKS.map((b) => (
               <button
+                type="button"
                 key={b}
                 onClick={() => onBankChange(b)}
-                className={`rounded-md px-2.5 py-1 font-mono text-[11px] font-medium transition ${
+                className={`rounded-md px-2.5 py-1 font-mono text-[11px] font-medium transition focus-visible:outline-2 focus-visible:outline-cyan-400 ${
                   activeBank === b
                     ? 'bg-cyan-500 text-slate-950'
                     : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
@@ -117,12 +125,13 @@ export function MemoryBankView({
               </button>
             ))}
           </div>
-          <div className="relative flex-1 min-w-[200px]">
+          <div className="relative min-w-[200px] flex-1">
             <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-500" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
+              aria-label="Search recalled memories"
               placeholder="Recall / search memories (e.g. tallybilling, CAMP-GST)..."
               className="w-full rounded-md border border-slate-700 bg-slate-950 py-1.5 pl-8 pr-3 text-xs text-slate-100 focus:border-cyan-500 focus:outline-none"
             />
@@ -132,33 +141,54 @@ export function MemoryBankView({
         <div className="max-h-[620px] space-y-2.5 overflow-y-auto pr-1">
           {memories.length === 0 ? (
             <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-8 text-center text-xs text-slate-400">
-              No memories in this view yet. Submit analyst verdicts or click “Seed 5 Days” in the header!
+              {searchQuery || activeBank !== 'all'
+                ? 'No memories match this bank/query filter.'
+                : 'No memories retained yet. Submit analyst verdicts or click “Seed 5 Days” in the header!'}
             </div>
           ) : (
-            memories.map((mem) => (
-              <div
-                key={mem.id}
-                className="rounded-lg border border-slate-800 bg-slate-900/80 p-3 transition hover:border-slate-700"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Brain className="h-3.5 w-3.5 text-cyan-400" />
-                    <span
-                      className={`rounded border px-1.5 py-0.5 font-mono text-[10px] uppercase ${bankBadge(mem.bank)}`}
-                    >
-                      {mem.bank}
-                    </span>
-                    <span className="font-mono text-[10px] text-slate-500">{mem.id}</span>
+            memories.map((mem) => {
+              const isDeleting = deletingId === mem.id;
+              return (
+                <div
+                  key={mem.id}
+                  className="rounded-lg border border-slate-800 bg-slate-900/80 p-3 transition hover:border-slate-700"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <Brain className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+                      <span
+                        className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[10px] uppercase ${bankBadge(mem.bank)}`}
+                      >
+                        {mem.bank}
+                      </span>
+                      <span className="truncate font-mono text-[10px] text-slate-500">
+                        {mem.id}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {mem.score > 0 && searchQuery && (
+                        <span className="font-mono text-[10px] text-cyan-300">
+                          score {(mem.score * 100).toFixed(0)}%
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onForget(mem.id)}
+                        disabled={isDeleting}
+                        title="Forget this memory (DELETE /api/memory/{id})"
+                        className="inline-flex items-center gap-1 rounded border border-rose-500/35 bg-rose-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-rose-300 transition hover:border-rose-400/60 hover:bg-rose-500/20 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-rose-400"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        {isDeleting ? 'Forgetting...' : 'Forget'}
+                      </button>
+                    </div>
                   </div>
-                  {mem.score > 0 && searchQuery && (
-                    <span className="font-mono text-[10px] text-cyan-300">
-                      score {(mem.score * 100).toFixed(0)}%
-                    </span>
-                  )}
+                  <p className="mt-2 break-words text-xs leading-relaxed text-slate-200">
+                    {mem.text}
+                  </p>
                 </div>
-                <p className="mt-2 text-xs leading-relaxed text-slate-200">{mem.text}</p>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       </div>

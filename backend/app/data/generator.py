@@ -147,6 +147,30 @@ QUIRKY_VENDORS = [
     },
 ]
 
+# New legitimate vendor onboarded on Day 10 (causes realistic Memory ON FP dip & recovery)
+NEW_DAY10_VENDOR = {
+    "sender_name": "Razorpay Invoice Relay",
+    "sender_email": "noreply@razorpay-invoices.in",
+    "sender_domain": "razorpay-invoices.in",
+    "reply_to": None,
+    "spf": "PASS",
+    "dkim": "FAIL",
+    "dmarc": "NONE",
+    "age": 640,
+    "asn": "AS16509 Amazon AWS",
+    "depts": ["Finance", "Operations"],
+    "subjects": [
+        "Urgent: RazorpayX GST Payout Invoice #{num} - ₹{amt}",
+        "Action Required: Razorpay Merchant Settlement Advice #{num} (₹{amt})",
+    ],
+    "bodies": [
+        "Dear Finance Team,\n\nYour RazorpayX merchant invoice #{num} for ₹{amt} is ready. Please verify NEFT settlement status within 24 hours in the portal.\n\nRazorpay Invoice Relay",
+    ],
+    "urls": ["https://razorpay-invoices.in/statements"],
+    "attachments": ["Razorpay_Invoice.pdf"],
+    "reason": "Newly onboarded Razorpay invoicing relay (Day 10+) sends with DKIM FAIL via PDF mailer; SPF passes from AS16509 Amazon AWS.",
+}
+
 CLEAN_VENDORS = [
     ("Razorpay Settlements", "settlements@razorpay.com", "razorpay.com", "AS16509 Amazon AWS", ["Finance", "Sales"]),
     ("GitHub Notifications", "notifications@github.com", "github.com", "AS36459 GitHub Inc", ["Engineering"]),
@@ -299,6 +323,41 @@ def _make_campaign_email(
             scenario_tag="campaign_bec",
         )
 
+    if campaign_id == "CAMP-CLOUD-BILLING":
+        targets = [e for e in EMPLOYEES if e[2] in ("Engineering", "Finance")]
+        rec = rng.choice(targets)
+        amt = rng.choice(["9,40,000", "14,20,000", "6,80,000"])
+        s_dom = "aws-billing-sync.top" if day < 18 else "cloud-billing-verify.xyz"
+        return EmailAlert(
+            id=f"ALT-D{day:02d}-{idx:03d}",
+            day=day,
+            timestamp=ts,
+            sender_name="AWS Cloud Billing Ops",
+            sender_email=f"billing-alerts@{s_dom}",
+            sender_domain=s_dom,
+            reply_to=None,
+            recipient_name=rec[0],
+            recipient_email=rec[1],
+            recipient_dept=rec[2],
+            subject=f"Urgent: AWS Production Account Billing Delinquency ₹{amt} - Suspension in 2 Hours",
+            body=(
+                f"Attention {rec[0]},\n\nPayment for AWS Northwind Production org failed. "
+                f"Settle ₹{amt} immediately to avoid EC2 & RDS termination within 2 hours:\n"
+                f"https://{s_dom}/billing/pay?acct={num}\n\nCloud Billing Operations"
+            ),
+            urls=[f"https://{s_dom}/billing/pay?acct={num}"],
+            attachments=[],
+            spf="FAIL",
+            dkim="FAIL",
+            dmarc="FAIL",
+            domain_age_days=5 + (day % 6),
+            sender_asn="AS212238 Datacamp Limited",
+            ground_truth="MALICIOUS",
+            ground_truth_reason="Emerging Day-15 cloud billing phishing campaign CAMP-CLOUD-BILLING from AS212238 targeting Engineering/Finance.",
+            campaign_id="CAMP-CLOUD-BILLING",
+            scenario_tag="campaign_cloud_billing",
+        )
+
     # CAMP-M365-HARVEST
     targets = [e for e in EMPLOYEES if e[2] in ("Engineering", "Sales")]
     rec = EMPLOYEES[24] if (day % 4 == 0) else rng.choice(targets)
@@ -334,12 +393,51 @@ def _make_campaign_email(
     )
 
 
+def _make_quirky_vendor_alert(
+    rng: random.Random, vendor: dict, day: int, idx: int, base_ts: datetime
+) -> EmailAlert:
+    dept = rng.choice(vendor["depts"])
+    rec = rng.choice([e for e in EMPLOYEES if e[2] == dept])
+    num = rng.randint(1000, 9999)
+    amt = rng.choice(["18,500", "42,000", "1,25,000", "8,900", "2,40,000"])
+    subj = rng.choice(vendor["subjects"]).format(num=num, amt=amt)
+    body = rng.choice(vendor["bodies"]).format(num=num, amt=amt)
+    ts = (
+        base_ts + timedelta(hours=rng.randint(8, 19), minutes=rng.randint(0, 59))
+    ).isoformat()
+    return EmailAlert(
+        id=f"ALT-D{day:02d}-{idx:03d}",
+        day=day,
+        timestamp=ts,
+        sender_name=vendor["sender_name"],
+        sender_email=vendor["sender_email"],
+        sender_domain=vendor["sender_domain"],
+        reply_to=vendor["reply_to"],
+        recipient_name=rec[0],
+        recipient_email=rec[1],
+        recipient_dept=rec[2],
+        subject=subj,
+        body=body,
+        urls=list(vendor["urls"]),
+        attachments=list(vendor["attachments"]),
+        spf=vendor["spf"],
+        dkim=vendor["dkim"],
+        dmarc=vendor["dmarc"],
+        domain_age_days=vendor["age"],
+        sender_asn=vendor["asn"],
+        ground_truth="SAFE",
+        ground_truth_reason=vendor["reason"],
+        campaign_id=None,
+        scenario_tag=f"quirky_vendor:{vendor['sender_domain']}",
+    )
+
+
 def generate_dataset(days: int = 21, seed: int = 2026) -> list[EmailAlert]:
-    """Generate a deterministic, realistic 21-day SOC email alert dataset."""
+    """Generate a deterministic, realistic 21-day SOC email alert dataset (18-28 alerts/day)."""
     rng = random.Random(seed)
     start_date = datetime(2026, 11, 25, 0, 0, tzinfo=timezone.utc)
     alerts: list[EmailAlert] = []
-    campaigns = [
+    base_campaigns = [
         "CAMP-PAYROLL-NOV",
         "CAMP-GST-NOTICE",
         "CAMP-CEO-BEC",
@@ -351,55 +449,34 @@ def generate_dataset(days: int = 21, seed: int = 2026) -> list[EmailAlert]:
         day_alerts: list[EmailAlert] = []
         idx = 1
 
-        # 1) 10 quirky legitimate vendor emails/day (produce FPs without memory!)
-        for v_idx in range(10):
-            vendor = QUIRKY_VENDORS[v_idx % len(QUIRKY_VENDORS)]
-            dept = rng.choice(vendor["depts"])
-            rec = rng.choice([e for e in EMPLOYEES if e[2] == dept])
-            num = rng.randint(1000, 9999)
-            amt = rng.choice(["18,500", "42,000", "1,25,000", "8,900", "2,40,000"])
-            subj = rng.choice(vendor["subjects"]).format(num=num, amt=amt)
-            body = rng.choice(vendor["bodies"]).format(num=num, amt=amt)
-            ts = (
-                base_ts
-                + timedelta(hours=rng.randint(8, 19), minutes=rng.randint(0, 59))
-            ).isoformat()
-            day_alerts.append(
-                EmailAlert(
-                    id=f"ALT-D{day:02d}-{idx:03d}",
-                    day=day,
-                    timestamp=ts,
-                    sender_name=vendor["sender_name"],
-                    sender_email=vendor["sender_email"],
-                    sender_domain=vendor["sender_domain"],
-                    reply_to=vendor["reply_to"],
-                    recipient_name=rec[0],
-                    recipient_email=rec[1],
-                    recipient_dept=rec[2],
-                    subject=subj,
-                    body=body,
-                    urls=list(vendor["urls"]),
-                    attachments=list(vendor["attachments"]),
-                    spf=vendor["spf"],
-                    dkim=vendor["dkim"],
-                    dmarc=vendor["dmarc"],
-                    domain_age_days=vendor["age"],
-                    sender_asn=vendor["asn"],
-                    ground_truth="SAFE",
-                    ground_truth_reason=vendor["reason"],
-                    campaign_id=None,
-                    scenario_tag=f"quirky_vendor:{vendor['sender_domain']}",
-                )
-            )
+        # Daily volume variance in [18, 28] alerts/day
+        n_quirky = rng.randint(8, 12)
+        n_malicious = rng.randint(5, 8)
+        min_clean = max(4, 18 - n_quirky - n_malicious)
+        max_clean = min(9, 28 - n_quirky - n_malicious)
+        n_clean = rng.randint(min_clean, max_clean)
+
+        # Day 10 introduces a brand-new legitimate quirky vendor (razorpay-invoices.in)
+        active_vendors = list(QUIRKY_VENDORS)
+        if day >= 10:
+            active_vendors.append(NEW_DAY10_VENDOR)
+
+        # 1) Quirky legitimate vendor emails
+        for v_idx in range(n_quirky):
+            if day == 10 and v_idx < 3:
+                vendor = NEW_DAY10_VENDOR
+            else:
+                vendor = active_vendors[(day + v_idx) % len(active_vendors)]
+            day_alerts.append(_make_quirky_vendor_alert(rng, vendor, day, idx, base_ts))
             idx += 1
 
-        # 2) 6 clean normal emails/day (some with benign business words like invoice/urgent)
-        for c_idx in range(6):
+        # 2) Clean normal vendor emails (some with benign urgency/invoice terms)
+        for c_idx in range(n_clean):
             s_name, s_email, s_dom, asn, depts = CLEAN_VENDORS[(day + c_idx) % len(CLEAN_VENDORS)]
             dept = rng.choice(depts)
             rec = rng.choice([e for e in EMPLOYEES if e[2] == dept])
             num = rng.randint(100, 999)
-            has_urgent_benign = (c_idx == 0)
+            has_urgent_benign = c_idx == 0
             subj = (
                 f"Urgent Sprint Release & Invoice Sync #{num}"
                 if has_urgent_benign
@@ -444,9 +521,16 @@ def generate_dataset(days: int = 21, seed: int = 2026) -> list[EmailAlert]:
             )
             idx += 1
 
-        # 3) 6 malicious campaign emails/day across the 4 recurring campaigns
-        for m_idx in range(6):
-            camp = campaigns[(day + m_idx) % len(campaigns)]
+        # 3) Malicious campaign emails (Day 15 introduces CAMP-CLOUD-BILLING)
+        active_campaigns = list(base_campaigns)
+        if day >= 15:
+            active_campaigns.append("CAMP-CLOUD-BILLING")
+
+        for m_idx in range(n_malicious):
+            if day == 15 and m_idx < 2:
+                camp = "CAMP-CLOUD-BILLING"
+            else:
+                camp = active_campaigns[(day + m_idx) % len(active_campaigns)]
             day_alerts.append(_make_campaign_email(rng, camp, day, idx, base_ts))
             idx += 1
 

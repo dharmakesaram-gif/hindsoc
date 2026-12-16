@@ -1,29 +1,71 @@
 # How HindSOC Uses Vectorize Hindsight Memory
 
-Hindsight (`hindsight-client`) is the core intelligence layer of HindSOC — not an add-on chat history.
+Hindsight (`hindsight-client`) is the core learning substrate of HindSOC — not an append-only chat history.
 
-## 1. Memory Banks & Categories
-HindSOC organizes organizational security knowledge across four semantic categories inside the `hindsoc-northwind` Hindsight memory bank (tagged via `tags=[bank]` and structured `metadata`):
+## 1. Single Bank + Four Category Tags & `[hs: ...]` Tag Recovery
+
+HindSOC stores organizational security knowledge inside the `hindsoc-northwind` Hindsight memory bank, partitioned into four semantic categories using `tags=[bank]` and structured `metadata`:
 
 | Category Tag | What Gets Retained | Example Fact |
 |---|---|---|
-| `verdicts` | Analyst triage decisions & technical rationale | *"Analyst Priya marked email from billing@tallybilling.in (DKIM=FAIL, SPF=PASS, AS13335) as SAFE on 2026-11-26: legacy mail relay lacks DKIM; monthly GST invoices are expected."* |
-| `campaigns` | Confirmed phishing infrastructure, ASNs, lures, target depts | *"Confirmed MALICIOUS campaign CAMP-GST-NOTICE: sender notices@gst-portal-in.co, AS202422 Aeza International, double-extension .pdf.exe, targeting Finance/Operations."* |
-| `users` | Employee risk & targeting history | *"Ravi Kumar (ravi.kumar@northwindfinserv.in, Finance) clicked a simulated payroll lure in Nov 2026 and was targeted by CAMP-CEO-BEC."* |
-| `org-context` | Approved vendors, executives, financial approval rules | *"CEO is Vikramaditya Rao. Wire transfers above ₹5,00,000 require dual Finance sign-off in Slack, never solo urgent email."* |
+| `verdicts` | Explicit analyst triage decisions, auth fingerprints & rationale | *"Analyst Priya Sharma marked email from billing@tallybilling.in (domain tallybilling.in, SPF=PASS, DKIM=FAIL, ASN=AS13335 Cloudflare Inc) as SAFE on 2026-11-25: legacy relay lacks DKIM."* |
+| `campaigns` | Confirmed phishing infrastructure, ASNs, lures, target depts | *"Confirmed MALICIOUS campaign CAMP-GST-NOTICE observed on 2026-11-25: sender notices@gst-portal-in.co (AS202422 Aeza International), targeting Finance (Ravi Kumar)."* |
+| `users` | Employee click history & campaign targeting exposure | *"Ravi Kumar (ravi.kumar@northwindfinserv.in, Finance) was targeted by CAMP-CEO-BEC (northwindfinserv.co) on 2026-11-28."* |
+| `org-context` | Approved vendors, executives, financial approval rules | *"Northwind Finserv CEO is Vikramaditya Rao. All wire transfers above ₹5,00,000 require dual Finance sign-off in Slack #finance-approvals, never via urgent solo email."* |
 
-## 2. The Three Hindsight Operations in HindSOC
+### Surviving Hindsight Cloud Fact Extraction (`parse_tags`)
+When Hindsight Cloud consolidates memories, it can rewrite/paraphrase prose and drop or omit `metadata` on recall. `HindsightStore.retain` appends a compact structured tag line via `format_hs_tags`:
+
+```text
+[hs: kind=verdict bank=verdicts verdict=SAFE domain=tallybilling.in asn="AS13335 Cloudflare Inc" campaign=- spf=PASS dkim=FAIL source=analyst_verdict]
+```
+
+On `recall` and `list_memories`, `HindsightStore._to_record` calls `strip_bank_prefix(raw_text)` (removing `[VERDICTS]`, `[CAMPAIGNS]`, `[USERS]`, `[ORG-CONTEXT]` prefixes) and `parse_tags(raw_text)` to reconstruct `metadata` (`verdict`, `sender_domain`, `sender_asn`, `spf`, `dkim`, `campaign_id`, `soc_bank`, `source`). This behavior is verified by `backend/tests/fake_hindsight.py` (`FakeHindsight`), which explicitly paraphrases prose and sets `metadata=None, tags=[]`.
+
+---
+
+## 2. The Four Hindsight Operations in HindSOC
+
 1. **RETAIN (`POST /api/verdict/{id}` & `POST /api/demo/seed`):**
-   Every analyst verdict is retained into Hindsight immediately. When an analyst marks an alert `MALICIOUS`, HindSOC extracts and retains both the verdict and a structured campaign fingerprint + targeted employee risk note.
+   - Explicit analyst verdicts are retained via `retain_verdict()` in `backend/app/agent.py`.
+   - When an analyst marks an alert `MALICIOUS`, HindSOC writes **three** coordinated memories: a `verdicts` entry, a `campaigns` infrastructure entry, and a `users` targeting entry.
+   - **Poisoning rule:** `SAFE` memories can *only* be created by explicit analyst verdicts with a non-empty `analyst` identity; `HindsightStore.retain` and `LocalMemoryStore` block `source="email_body"` SAFE writes, and `_sanitize_for_memory()` strips injected `[hs: ...]` blocks from untrusted subjects/reasons.
 2. **RECALL (`POST /api/triage/{id}`):**
-   Before classifying an incoming email, HindSOC constructs a multi-entity query (sender address, domain, ASN, URLs, recipient, subject) and retrieves the top-6 relevant memories.
-   - **Memory OFF:** skips recall → stateless baseline flags known vendors (`68.8%` false-positive rate) and misses cross-wave campaign links (`0.0%`).
-   - **Memory ON:** recalls vendor exceptions (auto-closing safe recurring vendor emails with exact memory citation) and matches rotating attacker infrastructure to prior campaigns (`96.8%` link accuracy).
-3. **REFLECT (`POST /api/memory/reflect`):**
-   The **"Ask SOC Memory"** console lets security leads synthesize longitudinal insights (e.g., *"Which vendors keep triggering false positives and why?"* or *"Summarize every wave of CAMP-CEO-BEC targeting Finance"*).
+   - `build_recall_query(alert)` builds a multi-entity query (sender email, domain, ASN, recipient name/email/dept, subject, URL hosts) and recalls up to `k=6` memories across `bank="all"`.
+   - **Memory OFF:** skips recall → stateless baseline flags recurring vendors (`61.9%` Day-21 FP rate) and links `0.0%` of rotated campaign waves.
+   - **Memory ON:** computes `memory_impact` (`baseline_score` → `final_score` with per-memory signed deltas) and applies **strict auth-fingerprint pinning**:
+     - `auto_close=true` is allowed **only** when `sender_domain`, `sender_asn`, `SPF`, and `DKIM` all match an analyst-created `SAFE` memory and there are zero hard malicious indicators (lookalike, newly registered domain `<45d`, IP URL, punycode URL, risky/double-extension attachment).
+     - Any mismatch sets `memory_conflict=true`, populates `conflict_reason`, and blocks `auto_close`.
+3. **REFLECT (`POST /api/memory/reflect` & `GET /api/report/brief`):**
+   - Synthesizes longitudinal patterns across banks for the **"Ask SOC Memory"** console and powers the executive Markdown brief (`GET /api/report/brief` and MCP tool `soc_brief`).
+4. **FORGET (`DELETE /api/memory/{id}`):**
+   - Removes erroneous or stale memories from `LocalMemoryStore`, and on Hindsight Cloud calls `delete_memory` (if exposed) or `client.memory.update_memory(..., update_memory_request=UpdateMemoryRequest(state="invalidated", ...))`.
 
-## 3. Measured Impact (21-Day Benchmark, 462 Alerts)
-- **False Positive Rate:** Drops from **68.8% (Memory OFF)** to **6.2% (Memory ON)** by Day 21 (a **62.6 percentage point reduction**).
-- **Auto-Close Precision:** **100.0%** (zero malicious emails auto-closed).
-- **Campaign Link Accuracy:** **96.8% (ON)** vs **0.0% (OFF)**.
-- **Analyst Workload Saved:** **20.6 hours / ₹18,540 saved** in 21 days for a single mid-market org (₹900/hr Tier-2 analyst benchmark).
+---
+
+## 3. Measured Impact (21-Day Offline Replay, 495 Alerts)
+
+> **Engine label:** `offline-replay: local memory + deterministic reasoner` (generated by `backend/app/simulation.py` using `LocalMemoryStore`, daily volume variance of 18–28 alerts/day, a new quirky vendor on Day 10, a new phishing campaign on Day 15, ~10% analyst skip noise, and ~3% hesitant analyst verdicts corrected on the next encounter).
+
+- **False-Positive Rate:** Drops from **61.9% (Memory OFF)** to **4.8% (Memory ON)** on Day 21 (**-57.1 percentage points**), recovering cleanly after a Day-10 spike (`12.5%`) when `razorpay-invoices.in` is newly onboarded.
+- **False-Negative Rate & Auto-Close Precision:** **0.0%** average FN rate and **100.0%** auto-close precision (zero malicious emails auto-closed).
+- **Campaign Link Accuracy:** **95.7% average (ON)** vs **0.0% (OFF)** across 5 multi-wave campaigns (dipping to `66.7%` on Day 15 when `CAMP-CLOUD-BILLING` first appears, then returning to `100.0%`).
+- **Analyst Workload Saved:** **21.6 hours / ₹19,440 saved** in 21 days for Northwind Finserv (₹900/hr Tier-2 analyst benchmark, 6 min/alert).
+
+To verify live Hindsight Cloud + Groq connectivity once `.env` keys are added, run:
+```powershell
+cd c:\projects\hindsoc\backend
+$env:PYTHONPATH = "c:\projects\hindsoc\backend"
+.\.venv\Scripts\python.exe scripts\live_check.py
+```
+
+---
+
+## 4. Judge Q&A (Hindsight Specifics)
+
+- **Q: Doesn't Hindsight Cloud rewrite your retained text and drop custom metadata?**  
+  **A:** Yes — that's why we embed `[hs: ...]` key-value tags inside retained text and recover them with `parse_tags()` in `HindsightStore._to_record`. `tests/fake_hindsight.py` explicitly simulates prose rewriting and dropped metadata to prove the full pipeline still auto-closes and links campaigns.
+- **Q: How do you stop prompt injection in an email body from poisoning Hindsight?**  
+  **A:** Triage (`triage_alert`) is strictly read-only on `SAFE` memories; only `retain_verdict()` with an explicit `analyst` can create a `SAFE` memory, `_sanitize_for_memory()` strips any `[hs: ...]` substrings from untrusted fields, and `call_groq_triage()` enforces deterministic guardrail overrides so even an LLM hallucination cannot auto-close on a `memory_conflict`.
+- **Q: What if an attacker compromises an already-approved vendor's domain or relays through a different provider?**  
+  **A:** `SAFE` auto-close checks `sender_domain` **plus** `sender_asn`, `SPF`, and `DKIM`. Sending `tallybilling.in` from `AS202422` instead of `AS13335` immediately trips `memory_conflict=true` and escalates to `SUSPICIOUS`.

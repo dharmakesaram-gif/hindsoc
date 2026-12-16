@@ -61,6 +61,18 @@ export interface MemoryRecord {
   memory_type: string;
 }
 
+export interface MemoryContribution {
+  memory_id: string;
+  delta: number;
+  reason: string;
+}
+
+export interface MemoryImpact {
+  baseline_score: number;
+  final_score: number;
+  contributions: MemoryContribution[];
+}
+
 export interface TriageResult {
   alert_id: string;
   use_memory: boolean;
@@ -75,6 +87,9 @@ export interface TriageResult {
   forensics: ForensicsFindings;
   llm_mode: string;
   memory_mode: string;
+  memory_impact?: MemoryImpact | null;
+  memory_conflict?: boolean;
+  conflict_reason?: string | null;
 }
 
 export interface HealthInfo {
@@ -94,6 +109,7 @@ export interface DailyMetric {
   false_positives: number;
   false_positive_rate: number;
   false_negatives: number;
+  false_negative_rate?: number;
   auto_closed_count: number;
   auto_close_precision: number;
   analyst_touches: number;
@@ -106,6 +122,7 @@ export interface DailyMetric {
 
 export interface SimulationSummary {
   days: number;
+  engine?: string;
   on_metrics: DailyMetric[];
   off_metrics: DailyMetric[];
   total_hours_saved: number;
@@ -116,4 +133,31 @@ export interface SimulationSummary {
   day21_fp_rate_off: number;
   avg_campaign_accuracy_on: number;
   avg_campaign_accuracy_off: number;
+  avg_fn_rate_on?: number;
+  avg_fn_rate_off?: number;
+  false_negative_rate_on?: number;
+  false_negative_rate_off?: number;
+}
+
+export interface CampaignWave {
+  day: number;
+  sender_domain: string;
+  sender_asn: string;
+  targets_count: number;
+  departments: string[];
+  linked: boolean;
+}
+
+export interface CampaignTimeline {
+  campaign_id: string;
+  name: string;
+  total_alerts: number;
+  linked_alerts: number;
+  waves: CampaignWave[];
+}
+
+export interface SocBriefReport {
+  markdown: string;
+  generated_at: string;
+  engine: string;
 }

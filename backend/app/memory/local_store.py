@@ -47,6 +47,13 @@ class LocalMemoryStore:
         metadata: dict[str, Any] | None = None,
     ) -> MemoryRecord:
         meta = dict(metadata or {})
+        if (
+            str(meta.get("source", "")).lower() == "email_body"
+            and str(meta.get("verdict", "")).upper() == "SAFE"
+        ):
+            raise ValueError(
+                "SAFE memories can only be created from explicit analyst verdicts, not email body content."
+            )
         mem_type = str(meta.get("type", "experience"))
         # Deduplicate near-identical verdict/fact entries to keep memory crisp
         dedup_key = meta.get("dedup_key")
@@ -161,3 +168,11 @@ class LocalMemoryStore:
         else:
             self._records = [r for r in self._records if r.bank != bank]
         self._save()
+
+    def delete(self, memory_id: str) -> bool:
+        before = len(self._records)
+        self._records = [r for r in self._records if r.id != memory_id]
+        if len(self._records) < before:
+            self._save()
+            return True
+        return False

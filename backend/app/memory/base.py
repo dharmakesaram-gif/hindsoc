@@ -35,3 +35,6 @@ class MemoryStore(Protocol):
 
     def reset(self, bank: str = "all") -> None:
         ...
+
+    def delete(self, memory_id: str) -> bool:
+        ...
