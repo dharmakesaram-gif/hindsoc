@@ -1,15 +1,65 @@
 from __future__ import annotations
 
 import json
+import math
+import re
 import uuid
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.metrics.pairwise import cosine_similarity
-
 from app.models import MemoryRecord
+
+_STOPWORDS = frozenset({
+    "the", "and", "for", "that", "with", "this", "from", "are", "was", "were",
+    "have", "has", "not", "but", "you", "your", "can", "all", "any", "our",
+    "into", "will", "about", "been", "they", "their", "them", "she", "his",
+    "her", "its", "who", "what", "when", "where", "which", "there", "here",
+})
+
+_TOKEN_RE = re.compile(r"[a-zA-Z0-9._@-]{2,}")
+
+
+def _extract_terms(text: str) -> list[str]:
+    unigrams = [
+        tok for tok in _TOKEN_RE.findall(text.lower()) if tok not in _STOPWORDS
+    ]
+    bigrams = [f"{unigrams[i]} {unigrams[i + 1]}" for i in range(len(unigrams) - 1)]
+    return unigrams + bigrams
+
+
+def _tfidf_cosine_similarities(docs: list[str], query: str) -> list[float]:
+    """Lightweight pure-Python unigram+bigram TF-IDF cosine similarity."""
+    all_texts = docs + [query]
+    tokenized = [_extract_terms(t) for t in all_texts]
+    n_docs = len(all_texts)
+
+    df: Counter[str] = Counter()
+    for terms in tokenized:
+        df.update(set(terms))
+
+    idf = {term: math.log((n_docs + 1) / (freq + 1)) + 1.0 for term, freq in df.items()}
+
+    def _vec(terms: list[str]) -> tuple[dict[str, float], float]:
+        counts = Counter(terms)
+        weights = {term: float(cnt) * idf[term] for term, cnt in counts.items() if term in idf}
+        norm = math.sqrt(sum(v * v for v in weights.values()))
+        return weights, norm
+
+    q_weights, q_norm = _vec(tokenized[-1])
+    if q_norm == 0.0:
+        return [0.0] * len(docs)
+
+    sims: list[float] = []
+    for doc_terms in tokenized[:-1]:
+        d_weights, d_norm = _vec(doc_terms)
+        if d_norm == 0.0:
+            sims.append(0.0)
+            continue
+        dot = sum(w * q_weights[t] for t, w in d_weights.items() if t in q_weights)
+        sims.append(dot / (d_norm * q_norm))
+    return sims
 
 
 class LocalMemoryStore:
@@ -92,17 +142,7 @@ class LocalMemoryStore:
             return []
 
         texts = [r.text for r in pool]
-        try:
-            vectorizer = TfidfVectorizer(
-                ngram_range=(1, 2),
-                stop_words="english",
-                lowercase=True,
-                token_pattern=r"(?u)\b[a-zA-Z0-9._@-]{2,}\b",
-            )
-            matrix = vectorizer.fit_transform(texts + [query])
-            sims = cosine_similarity(matrix[-1], matrix[:-1]).flatten()
-        except ValueError:
-            sims = [0.0] * len(pool)
+        sims = _tfidf_cosine_similarities(texts, query)
 
         query_tokens = set(query.lower().split())
         scored: list[tuple[float, MemoryRecord]] = []
