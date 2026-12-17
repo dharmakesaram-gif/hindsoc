@@ -1,0 +1,11 @@
+.git
+.env
+*.env.local
+backend/.venv
+backend/**/__pycache__
+backend/app/data/generated
+backend/tests
+frontend/node_modules
+frontend/dist
+docs
+start.bat
