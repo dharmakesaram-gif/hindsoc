@@ -114,7 +114,7 @@ npm run build
 ```
 
 ### 4. Connect MCP Server (`backend/mcp_server.py`) & Band AI Desktop
-[Band AI](https://www.band.ai) provides **Band Desktop** and its own `band-mcp` (stdio/SSE) bridge. HindSOC exposes a standard stdio MCP server (`backend/mcp_server.py`) with `triage_email`, `submit_verdict`, `recall_memory`, `reflect_memory`, and `soc_brief` — see [docs/api.md](./docs/api.md) for the drop-in JSON config.
+[Band AI](https://www.band.ai) provides **Band Desktop** and its own `band-mcp` (stdio/SSE) bridge. HindSOC exposes a standard stdio MCP server (`backend/mcp_server.py`) with `triage_email`, `submit_verdict`, `recall_memory`, `reflect_memory`, and `soc_brief`.
 
 ---
 
@@ -133,10 +133,6 @@ npm run build
 
 ## Documentation & Deliverables
 - **Hindsight Architecture Deep Dive:** [HINDSIGHT.md](./HINDSIGHT.md)
-- **API & MCP Contract:** [docs/api.md](./docs/api.md)
-- **3-Minute Judge Demo Script:** [docs/demo-script.md](./docs/demo-script.md)
-- **Comprehensive Learning Guide PDF:** [docs/HindSOC_Learning_Guide.pdf](./docs/HindSOC_Learning_Guide.pdf) ([HTML source](./docs/guide/HindSOC_Guide.html))
-- **Content Deliverables:** [Article](./docs/content/article.md) | [LinkedIn Post](./docs/content/linkedin_post.md) | [Video Script](./docs/content/video_script.md)
 
 ## Hackathon Submission Checklist
 - [x] **Hindsight Memory Integration** (`retain`, `recall`, `reflect`, `[hs: ...]` tag recovery, poisoning guardrails, Forget)
